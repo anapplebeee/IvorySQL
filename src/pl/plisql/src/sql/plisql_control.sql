@@ -517,3 +517,30 @@ $$ language plisql immutable;
 /
 
 select case_comment(1);
+
+-- Numeric FOR indexes permit reads, not explicit assignments.
+BEGIN
+  FOR i IN 1..2 LOOP
+    i := 7;
+  END LOOP;
+END;
+/
+
+BEGIN
+  FOR i IN 1..2 LOOP
+    SELECT 7 INTO i FROM dual;
+  END LOOP;
+END;
+/
+
+DECLARE
+  i integer := 10;
+  total integer := 0;
+BEGIN
+  FOR i IN 1..2 LOOP
+    total := total + i;
+  END LOOP;
+  i := i + total;
+  RAISE NOTICE 'outer value after loop: %', i;
+END;
+/

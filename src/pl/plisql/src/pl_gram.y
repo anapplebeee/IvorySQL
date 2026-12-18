@@ -2472,6 +2472,9 @@ for_control		: for_variable K_IN
 																				  NULL),
 														   true);
 
+								/* An integer FOR index is read-only inside its loop. */
+								fvar->isconst = true;
+
 								new = palloc0_object(PLiSQL_stmt_fori);
 								new->cmd_type = PLISQL_STMT_FORI;
 								new->stmtid	  = ++plisql_curr_compile->nstatements;
