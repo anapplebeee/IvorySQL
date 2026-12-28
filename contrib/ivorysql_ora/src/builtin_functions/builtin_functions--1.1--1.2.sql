@@ -261,3 +261,106 @@ $$ LANGUAGE plisql SECURITY INVOKER
 	$fn$, arg_a, arg_b, result_type);
 END
 $do$ LANGUAGE plpgsql;
+/*
+ * Oracle ASCII() returns the database-encoding bytes of the first character
+ * packed big-endian, which can exceed INT32 for four-byte characters.  Rename
+ * the old INT-returning functions so stored expressions keep working, then
+ * install BIGINT-returning versions with the same owner and ACLs.
+ */
+DO $upgrade$
+DECLARE
+    old_func record;
+    signature text;
+    legacy_name text;
+    type_names text;
+    volatility text;
+    new_acl pg_catalog.aclitem[];
+    permission record;
+    grantee_sql text;
+BEGIN
+    FOR old_func IN
+        SELECT p.proowner,
+               p.provolatile,
+               COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner)) AS acl,
+               (SELECT pg_catalog.string_agg(t.typname, '_' ORDER BY a.ord)
+                  FROM pg_catalog.unnest(p.proargtypes) WITH ORDINALITY AS a(typid, ord)
+                  JOIN pg_catalog.pg_type t ON t.oid = a.typid) AS type_names,
+               (SELECT pg_catalog.string_agg(pg_catalog.format('%I.%s', n.nspname, t.typname),
+                                             ', ' ORDER BY a.ord)
+                  FROM pg_catalog.unnest(p.proargtypes) WITH ORDINALITY AS a(typid, ord)
+                  JOIN pg_catalog.pg_type t ON t.oid = a.typid
+                  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace) AS arguments
+        FROM pg_catalog.pg_proc p
+        JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+                                  AND d.objid = p.oid
+                                  AND d.refclassid = 'pg_catalog.pg_extension'::pg_catalog.regclass
+                                  AND d.deptype = 'e'
+        JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+        WHERE e.extname = 'ivorysql_ora'
+          AND p.pronamespace = 'sys'::pg_catalog.regnamespace
+          AND p.proname = 'ascii'
+          AND p.prosrc = 'ora_ascii'
+    LOOP
+        signature := pg_catalog.format('sys.ascii(%s)', old_func.arguments);
+        volatility := CASE old_func.provolatile
+            WHEN 'i' THEN 'IMMUTABLE'
+            WHEN 's' THEN 'STABLE'
+            ELSE 'VOLATILE'
+        END;
+        legacy_name := '_ascii_' || old_func.type_names;
+        EXECUTE pg_catalog.format('ALTER FUNCTION %s RENAME TO %I', signature, legacy_name);
+        EXECUTE pg_catalog.format($create$
+            CREATE FUNCTION %s RETURNS BIGINT
+            AS 'MODULE_PATHNAME', 'ora_ascii_bigint'
+            LANGUAGE C STRICT PARALLEL SAFE %s
+        $create$, signature, volatility);
+        EXECUTE pg_catalog.format('ALTER FUNCTION %s OWNER TO %I', signature,
+                                  pg_catalog.pg_get_userbyid(old_func.proowner));
+
+        SELECT COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))
+        INTO STRICT new_acl
+        FROM pg_catalog.pg_proc p WHERE p.oid = signature::pg_catalog.regprocedure;
+
+        /* Carry over effective EXECUTE grants, including revocations of PUBLIC. */
+        IF new_acl IS DISTINCT FROM old_func.acl THEN
+            FOR permission IN SELECT DISTINCT grantee FROM pg_catalog.aclexplode(new_acl)
+            LOOP
+                grantee_sql := CASE WHEN permission.grantee = 0 THEN 'PUBLIC'
+                    ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(permission.grantee)) END;
+                EXECUTE pg_catalog.format('REVOKE ALL ON FUNCTION %s FROM %s', signature, grantee_sql);
+            END LOOP;
+            FOR permission IN
+                SELECT grantee, pg_catalog.bool_or(is_grantable) AS grantable
+                FROM pg_catalog.aclexplode(old_func.acl)
+                WHERE privilege_type = 'EXECUTE'
+                GROUP BY grantee
+            LOOP
+                grantee_sql := CASE WHEN permission.grantee = 0 THEN 'PUBLIC'
+                    ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(permission.grantee)) END;
+                EXECUTE pg_catalog.format('GRANT EXECUTE ON FUNCTION %s TO %s%s', signature,
+                    grantee_sql, CASE WHEN permission.grantable THEN ' WITH GRANT OPTION' ELSE '' END);
+            END LOOP;
+        END IF;
+    END LOOP;
+END;
+$upgrade$;
+
+CREATE FUNCTION sys.ascii(pg_catalog.text)
+RETURNS BIGINT
+AS 'MODULE_PATHNAME', 'ora_ascii_bigint'
+LANGUAGE C
+STRICT
+PARALLEL SAFE
+IMMUTABLE;
+
+/*
+ * Keep chr(ascii(...) + n) working now that ASCII() returns BIGINT.
+ */
+CREATE FUNCTION sys.chr(pg_catalog.int8)
+RETURNS pg_catalog.text
+AS $$
+	SELECT pg_catalog.chr($1::pg_catalog.int4);
+$$ LANGUAGE sql
+STRICT
+PARALLEL SAFE
+IMMUTABLE;

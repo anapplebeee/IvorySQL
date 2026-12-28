@@ -56,3 +56,70 @@ select ascii('') is null from dual;
  t
 (1 row)
 
+-- Multi-byte characters: pack all bytes of the first character big-endian.
+select ascii('A') from dual;
+ ascii 
+-------
+    65
+(1 row)
+
+select ascii('é') from dual;
+ ascii 
+-------
+ 50089
+(1 row)
+
+select ascii('中') from dual;
+  ascii   
+----------
+ 14989485
+(1 row)
+
+select ascii('😀') from dual;
+   ascii    
+------------
+ 4036991104
+(1 row)
+
+select ascii('é'::sys.oravarcharchar) from dual;
+ ascii 
+-------
+ 50089
+(1 row)
+
+select ascii(cast('中' as varchar2(10))) from dual;
+  ascii   
+----------
+ 14989485
+(1 row)
+
+select pg_typeof(ascii('abc')) from dual;
+    pg_typeof    
+-----------------
+ pg_catalog.int8
+(1 row)
+
+select chr(ascii('a') + 1) from dual;
+ chr 
+-----
+ b
+(1 row)
+
+select ascii(null) is null from dual;
+ ?column? 
+----------
+ t
+(1 row)
+
+select ascii('é'::text) from dual;
+ ascii 
+-------
+ 50089
+(1 row)
+
+select pg_typeof(ascii('é')) from dual;
+    pg_typeof    
+-----------------
+ pg_catalog.int8
+(1 row)
+

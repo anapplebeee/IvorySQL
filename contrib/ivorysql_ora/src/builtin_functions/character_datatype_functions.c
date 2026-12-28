@@ -83,6 +83,7 @@ PG_FUNCTION_INFO_V1(ora_asciistr);
 PG_FUNCTION_INFO_V1(ora_to_multi_byte);
 PG_FUNCTION_INFO_V1(ora_to_single_byte);
 PG_FUNCTION_INFO_V1(ora_ascii);
+PG_FUNCTION_INFO_V1(ora_ascii_bigint);
 PG_FUNCTION_INFO_V1(ora_listagg_check);
 PG_FUNCTION_INFO_V1(ora_like_escape_noescape);
 PG_FUNCTION_INFO_V1(ora_like_escape);
@@ -2545,16 +2546,12 @@ ora_to_single_byte(PG_FUNCTION_ARGS)
 extern Datum binary_float_out(PG_FUNCTION_ARGS);
 extern Datum binary_double_out(PG_FUNCTION_ARGS);
 
-Datum
-ora_ascii(PG_FUNCTION_ARGS)
+static char *
+ora_ascii_get_first_cstring(FunctionCallInfo fcinfo)
 {
     Oid argtype = get_fn_expr_argtype(fcinfo->flinfo, 0);
     char *str = NULL;
 
-    if (PG_ARGISNULL(0))
-        PG_RETURN_NULL();
-
-	
     switch (argtype)
     {
       	/*
@@ -2578,7 +2575,8 @@ ora_ascii(PG_FUNCTION_ARGS)
             break;
         }
 		case  ORACHARCHAROID: 
-		case  ORAVARCHARCHAROID : {
+		case  ORAVARCHARCHAROID :
+		case TEXTOID : {
 			/* char, varchar, varchar2 */
 			text *txt = PG_GETARG_TEXT_PP(0);
             str = text_to_cstring(txt);
@@ -2624,6 +2622,18 @@ ora_ascii(PG_FUNCTION_ARGS)
 	 	}
     }
 
+	return str;
+}
+
+Datum
+ora_ascii(PG_FUNCTION_ARGS)
+{
+	char *str;
+
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+
+	str = ora_ascii_get_first_cstring(fcinfo);
     if (str == NULL || str[0] == '\0') {
 		/* 1. Set the null flag */
 		fcinfo->isnull = true;
@@ -2635,6 +2645,37 @@ ora_ascii(PG_FUNCTION_ARGS)
     PG_RETURN_INT32((unsigned char) str[0]);
 }
 
+/*
+ * Oracle ASCII() returns the bytes of the first character packed big-endian
+ * in the database character set, not just its first byte.
+ */
+Datum
+ora_ascii_bigint(PG_FUNCTION_ARGS)
+{
+	char *str;
+	int mblen;
+	int i;
+	uint64 value = 0;
+
+	if (PG_ARGISNULL(0))
+		PG_RETURN_NULL();
+
+	str = ora_ascii_get_first_cstring(fcinfo);
+	if (str == NULL)
+		PG_RETURN_NULL();
+	if (str[0] == '\\0')
+	{
+		if (get_fn_expr_argtype(fcinfo->flinfo, 0) == TEXTOID)
+			PG_RETURN_INT64(0);
+		PG_RETURN_NULL();
+	}
+
+	mblen = pg_mblen(str);
+	for (i = 0; i < mblen; i++)
+		value = (value << 8) | (unsigned char) str[i];
+
+	PG_RETURN_INT64((int64) value);
+}
 
 /*******************************************************************
  * ora_listagg_check
